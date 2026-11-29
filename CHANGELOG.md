@@ -3,6 +3,12 @@
 Every version that reached a server is listed here, newest first, with its frontend asset
 build. Each has a matching [GitHub release](https://github.com/bbesner/pocket-code/releases).
 
+## [1.130.0] — 2026-11-29 · build 246
+
+- Create, configure and archive agents. Each has a stable identity, a workspace and native conversations.
+- Ask an agent from a conversation and review assignment proposals before scheduling them. Inbox Watch can trigger an assignment on a matching title. Automation limits and permission choices apply to each run.
+- Enabling the framework upgrades the existing specialist store in place. Sam's assignment IDs, native conversations, job references and old assignment links carry forward.
+
 ## [1.129.1] — 2026-11-29 · build 245
 
 - A decision asked while helpers are still working is no longer hidden. A Claude reply can end with reply buttons or
