@@ -103,6 +103,11 @@ test('Create, list, show and update from a reply the owner started; skill instal
   // the same name is refused (any case), and so is a missing role
   r = await s.call('/specialists/agent/create', { name: 'april', duty: 'Other' }, { ...s.bearer(), 'x-pocket-runner': ta });
   assert.deepEqual([r.status, r.body.code], [409, 'name_taken']);
+  const edit = patch => s.call('/specialists/' + april.id + '/profile', patch);
+  assert.equal((await edit({ name: 'sam' })).status, 409);
+  assert.equal((await edit({ name: 'Sam', archived: true })).status, 200);
+  assert.equal((await edit({ archived: false })).status, 409);
+  assert.equal((await edit({ name: 'April', archived: false })).status, 200);
   res = await s.cli(['create', '--name', 'Penny'], ta);
   assert.equal(res.code, 1); assert.match(res.err, /--duty/);
   // only text fields; an unknown engine is refused with the ones there are
@@ -133,7 +138,7 @@ test('Create, list, show and update from a reply the owner started; skill instal
 });
 
 test('Access is never more than the reply\'s, and one reply creates at most three agents', { timeout: 120_000 }, async t => {
-  const s = await boot(t, 19803, { POCKET_SPECIALISTS: '1' });
+  const s = await boot(t, 19803, { POCKET_SPECIALISTS: '1', POCKET_APPROVAL_MODE: 'full' });
   const a = await s.start('make agents __HANG__', 'review'), ta = await s.tokenFor(a);
   const create = body => s.call('/specialists/agent/create', body, { ...s.bearer(), 'x-pocket-runner': ta });
   let r = await create({ name: 'Ada', duty: 'Bookkeeping', approvalMode: 'full' });
@@ -141,12 +146,14 @@ test('Access is never more than the reply\'s, and one reply creates at most thre
   assert.match(r.body.error, /Review actions/);
   r = await create({ name: 'Ada', duty: 'Bookkeeping' });
   assert.equal(r.status, 201, JSON.stringify(r.body));
-  assert.deepEqual([r.body.agent.access, r.body.agent.avatar], ['', '🤖'], 'default access and avatar');
+  assert.deepEqual([r.body.agent.access, r.body.agent.avatar], ['review', '🤖'], 'creation pins reviewed access even with a Full access install default');
   r = await create({ name: 'Bea', duty: 'Payables', approvalMode: 'review' });
   assert.equal(r.status, 201); assert.equal(r.body.agent.access, 'review');
   // update can't raise access either
   r = await s.call('/specialists/agent/update', { id: r.body.agent.id, approvalMode: 'full' }, { ...s.bearer(), 'x-pocket-runner': ta });
   assert.deepEqual([r.status, r.body.code], [403, 'access_above_reply']);
+  const protectedUpdate = await s.call('/specialists/agent/update', { id: 'sam-seo', instructions: 'Revised duties' }, { ...s.bearer(), 'x-pocket-runner': ta });
+  assert.deepEqual([protectedUpdate.status, protectedUpdate.body.code], [403, 'access_above_reply']);
   r = await create({ name: 'Cal', duty: 'Payroll' });
   assert.equal(r.status, 201);
   r = await create({ name: 'Dee', duty: 'Tax' });
@@ -168,6 +175,26 @@ test('Never from a conversation a job ran in, even in the owner\'s own reply the
   assert.deepEqual([r.status, r.body.code], [403, 'job_conversation'], JSON.stringify(r.body));
   assert.ok(!(await s.agents()).some(x => x.name === 'Mallory'));
   await s.stopTurn(id);
+});
+
+test('An assignment stays confirmed and receipted after its conversation reply cannot start', {timeout: 30_000}, async t => {
+  const s = await boot(t, 19839, { POCKET_SPECIALISTS: '1' });
+  const id = await s.start('Review assignment confirmation __HANG__', 'review');
+  await s.tokenFor(id);
+  await s.stopTurn(id);
+  const turnLogs = path.join(s.data, 'turnlogs');
+  fs.renameSync(turnLogs, turnLogs + '-fixture');
+  fs.writeFileSync(turnLogs, 'Fixture cannot start a reply');
+  const message = { text: 'Assign Sam now: review the fixture.', approvalMode: 'review', clientMessageId: 'assignment-receipt-01' };
+  const route = '/session/' + id + '/message';
+  const result = await s.call(route, message);
+  assert.equal(result.status, 202, result.text);
+  assert.deepEqual(result.body, { ok: true, assigned: true, replyUnconfirmed: true });
+  fs.unlinkSync(turnLogs);
+  fs.renameSync(turnLogs + '-fixture', turnLogs);
+  assert.deepEqual((await s.call(route, message)).body, result.body);
+  const assignments = (await s.call('/specialists/sam-seo')).body.assignments;
+  assert.equal(assignments.filter(a => a.task === 'review the fixture.').length, 1);
 });
 
 test('Signed-in chat activates a batch, rotates an existing webhook and keeps the URLs in Vault', {timeout: 90_000}, async t => {
