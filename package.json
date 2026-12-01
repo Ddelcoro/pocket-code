@@ -1,6 +1,6 @@
 {
   "name": "pocket-code",
-  "version": "1.134.0",
+  "version": "1.135.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -14,7 +14,8 @@
     "pocket-checkback": "scripts/pocket-checkback.mjs",
     "pocket-run": "scripts/pocket-run.mjs",
     "pocket-jobkey": "scripts/pocket-jobkey.mjs",
-    "pocket-agent": "scripts/pocket-agent.mjs"
+    "pocket-agent": "scripts/pocket-agent.mjs",
+    "pocket-status": "scripts/pocket-status.mjs"
   },
   "description": "Self-hosted Claude Code and Codex workspace for desktop, tablet and phone, with persistent sessions, split conversations and server-side execution.",
   "keywords": [
