@@ -1,5 +1,5 @@
 <!-- manual
-checked: 1.133.1
+checked: 1.134.0
 sources: checkbacks.mjs, choices.mjs, project-mode.mjs, public/projects.js, starts.mjs, results.mjs, queue.mjs, sidechat.mjs, public/sidechat.js, subagents.mjs, workspace.mjs, worktrees.mjs, public/secret-detect.js
 -->
 # Working in a conversation
@@ -500,6 +500,8 @@ are showing.
   and cannot be removed there.
 
 ### Project mode chip
+
+When a conversation belongs to a project, select the flagged project name below the title to open its card. The link stays visible with the header collapsed and while a reply runs.
 
 A conversation in a project's [Conductor mode](projects.md#conductor-mode) shows a **Conductor** or **Solo** chip beside the
 project chip above the message box (Developer mode only; Assistant mode never runs Conductor mode). Tap it for a short note on

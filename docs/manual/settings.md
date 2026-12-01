@@ -1,5 +1,5 @@
 <!-- manual
-checked: 1.133.2
+checked: 1.134.0
 sources: context-policy.mjs, automation.mjs, job-keys.mjs, approval-push.mjs, public/automation.js, public/sw.js, cli-updates.mjs, self-update.mjs, scripts/pocket-self-update.sh, public/cli-updates.js, public/app.js, public/workspace.js, public/theme.js, public/voice.js, server.mjs, router.mjs, access.mjs, push-text.mjs
 -->
 # Settings
@@ -296,6 +296,8 @@ that is off shows *Files is off. Ask the person who runs this install to turn it
 the pointer to Settings, with no **Open Settings** button.
 
 ### Projects page
+
+The project link below a conversation title uses this opening preference.
 
 | Control | What it does | Default | Stored |
 |---|---|---|---|
