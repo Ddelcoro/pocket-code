@@ -1,6 +1,6 @@
 {
   "name": "pocket-code",
-  "version": "1.137.0",
+  "version": "1.138.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -15,6 +15,7 @@
     "pocket-run": "scripts/pocket-run.mjs",
     "pocket-jobkey": "scripts/pocket-jobkey.mjs",
     "pocket-agent": "scripts/pocket-agent.mjs",
+    "pocket-chrome": "scripts/pocket-chrome.mjs",
     "pocket-status": "scripts/pocket-status.mjs"
   },
   "description": "Self-hosted Claude Code and Codex workspace for desktop, tablet and phone, with persistent sessions, split conversations and server-side execution.",
@@ -50,7 +51,7 @@
     "test": "POCKET_SKILLS=0 node --test ${POCKET_TEST_SHARD:+--test-shard=$POCKET_TEST_SHARD} test/*.test.mjs",
     "test:browser": "npm run -s test:browser:app && npm run -s test:browser:live",
     "test:browser:app": "node test/browser.mjs",
-    "test:browser:live": "node test/acp-browser.mjs && node test/antigravity-browser.mjs && node test/automation-live-browser.mjs && node test/checkback-live-browser.mjs && node test/bridge-live-browser.mjs && node test/jobkeys-live-browser.mjs && node test/jobrequest-live-browser.mjs && node test/approval-push-live-browser.mjs && node test/decision-background-live-browser.mjs && node test/specialists-live-browser.mjs",
+    "test:browser:live": "node test/acp-browser.mjs && node test/antigravity-browser.mjs && node test/automation-live-browser.mjs && node test/checkback-live-browser.mjs && node test/bridge-live-browser.mjs && node test/chrome-tabs-live-browser.mjs && node test/jobkeys-live-browser.mjs && node test/jobrequest-live-browser.mjs && node test/approval-push-live-browser.mjs && node test/decision-background-live-browser.mjs && node test/specialists-live-browser.mjs",
     "vendor": "node scripts/vendor.mjs",
     "check:release": "node scripts/check-release.mjs",
     "check:manual": "node scripts/check-manual.mjs"

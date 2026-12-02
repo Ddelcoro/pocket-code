@@ -529,6 +529,7 @@ function renderToolbar() {
   paintChatMode(); // 1.106: Conductor or Solo, beside it
   if (typeof paintChatTask === 'function') paintChatTask(); // 1.36: Add task beside it
   SideChat.paintButton(); // 1.78.2: Side chat beside them on a desktop
+  if (typeof ChromeTabs !== 'undefined') ChromeTabs.paint(); // 1.138: the Chrome tab button beside the paperclip, and the strip for a tab in use
   bindToolbarScroll(bar);
   updateNewSummary();
   if(focusedControl)document.getElementById(focusedControl)?.focus({preventScroll:true});
@@ -2967,9 +2968,10 @@ function ledgerHTML(name, detail) {
   const say = window.PocketPhrase ? PocketPhrase.step(name, detail) : '';
   // The raw detail stays beside a plain step only when it adds something (a full path, a command), not when the
   // step already says it (a Bash description).
-  const extra = say && detail && !say.includes(String(detail).trim()) ? '' : ' same';
+  const extra = say && detail && !say.includes(String(detail).trim()) && !/^Chrome: /.test(say) ? '' : ' same'; // a Chrome step never shows its raw command: it may hold a typed value
   if (!say) return `<div class="ledger enter">${toolIcon(name)}<span class="name">${esc(name)}</span><span class="det">${esc(detail || '')}</span></div>`;
-  return `<div class="ledger step enter${extra}" data-say="${esc(say)}">${toolIcon(name)}<span class="say">${esc(say)}</span><span class="name">${esc(name)}</span><span class="det">${esc(detail || '')}</span></div>`;
+  const icon = /^Chrome: /.test(say) ? IC.globe : toolIcon(name); // 1.138: a command on the attached Chrome tab
+  return `<div class="ledger step enter${extra}" data-say="${esc(say)}">${icon}<span class="say">${esc(say)}</span><span class="name">${esc(name)}</span><span class="det">${esc(detail || '')}</span></div>`;
 }
 // the plan, as a checklist — collapsed history, newest one open (see openLastTodo)
 function todoHTML(todos) {
@@ -4135,7 +4137,7 @@ function setComposer(working) {
     ${working ? `
       <div class="workrow"><span class="ember"></span><span id="work-label">Working</span>
         ${ctxRingHTML()}<button class="icon wbell ${chatMuted ? 'on' : ''}" id="muteb" aria-label="Toggle notifications for this conversation">${chatMuted ? IC.bellOff : IC.bell}</button>${Voice.muteButtonHTML('icon')}<button class="icon wbell conversation-side" id="side-open" hidden></button><button class="icon wbell conversation-branch" id="branch-open" hidden></button><button class="icon wbell conversation-handoff" id="handoff-open" hidden></button><button class="icon wbell conversation-project" id="project-open" hidden></button><button class="icon wbell conversation-task" id="task-open" hidden></button>
-        <button class="chip stopchip" id="stopb" aria-label="Stop">${IC.stop}Stop</button></div>`
+        <button class="chip stopchip" id="stopb" aria-label="Stop">${IC.stop}Stop</button></div><div class="attachrow" id="tabrow"></div>`
       : `<div class="toolbar" id="tbar"></div><div class="attachrow" id="attrow"></div>`}
     <div class="composer-entry">
     ${working && canSteer() && canQueue() ? '<div class="send-mode" role="group" aria-label="When to send"><button data-mode="steer" title="Steer now" aria-label="Steer now">Steer<span class="sm-x"> now</span></button><button data-mode="queue" title="After this reply" aria-label="After this reply">After <span class="sm-x">this </span>reply</button></div>' : ''}
@@ -4145,6 +4147,7 @@ function setComposer(working) {
   if (typeof paintChatProject === 'function') paintChatProject(); // the toolbar's chip, or the working row's folder button
   if (typeof paintChatTask === 'function') paintChatTask();
   SideChat.paintButton();
+  if (working && typeof ChromeTabs !== 'undefined') ChromeTabs.paint(); // the Chrome tab button and the tab in use stay in reach while a reply runs
   if (working) {
     $('#stopb').onclick = async () => {
       try { await api(`/session/${chatId}/stop`, { method: 'POST', body: '{}' }); }
