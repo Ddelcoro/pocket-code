@@ -5,13 +5,26 @@
 //                                                                without it the pages are not connected
 //   ?page=none                                                   the active tab is not a web page (chrome://newtab)
 //   ?tasks=off                                                   Pocket refuses tasks (Tasks is off there)
-//   ?chat=open|long                                              a conversation is open in a Pocket tab ("Lox Club camera
-//                                                                outage", or a title too long for the popup)
+//   ?chat=open|long|url                                          a conversation is open in a Pocket tab ("Lox Club camera
+//                                                                outage", a title too long for the popup, or one with
+//                                                                no spaces in it)
 //   ?include=off                                                 "Include the page's text and a screenshot" unticked
 //   ?read=none                                                   the page cannot be read (no text, no screenshot)
 //   ?attach=fail                                                 Pocket no longer has the open conversation (404)
 //   ?slow=1 | ?slow=read                                         sends and attaches never answer, or the page is never
 //                                                                read (the "…" lines)
+//   ?lent=tab|chrome|agent                                       this tab, all of Chrome or an agent browser is lent to
+//                                                                "Lox Club camera outage" (with a short activity list)
+//   ?holder=other                                                what is lent belongs to another conversation
+//                                                                ("Woodfield NVR swap"), not the one open in Pocket
+//   ?ask=use|list|chrome|agent                                   Pocket is asking for this tab, the tab list, all of
+//                                                                Chrome or an agent browser
+//   ?all=on                                                      Chrome holds the all-sites permission
+//   ?inc=on                                                      Allow in Incognito is on for the extension
+//   ?lists=1                                                     a block list and a look-only list are saved
+//   ?note=private|incognito                                      what the last click said (a private window is open;
+//                                                                Allow in Incognito is off)
+//   ?site=blocked|look                                           the active tab is on the block list or the look-only list
 (() => {
   const params = new URLSearchParams(location.search);
   const listeners = () => { const fns = []; return { addListener: fn => fns.push(fn), removeListener: fn => fns.splice(fns.indexOf(fn), 1), fire: (...a) => fns.forEach(fn => fn(...a)) }; };
@@ -20,12 +33,41 @@
 
   const state = params.get('pocket');
   const base = 'https://pocket.example';
+  const lent = params.get('lent'), asking = params.get('ask'), now = Date.now();
+  const lists = params.get('lists') || params.get('site');
+  const attachId = 'ta_previewpreview';
+  // ?chat=url: the conversation's name is one unbroken run, wherever it is shown.
+  const plainName = params.get('chat') === 'url' ? 'https://pocket.example.com/share/3f9c2b7e41d7a9630c1f44e8b7d0c1f445f0c2a9e41d74c1b9a632e8b7d0c1f4477aa01bc' : 'Lox Club camera outage';
+  const heldBy = params.get('holder') === 'other' ? { session: '9b1d7e30-5a2c-4f6e-8d14-0c3a6b9e2f71', conversation: 'Woodfield NVR swap' }
+    : { session: '5f0c2a9e-41d7-4c1b-9a63-2e8b7d0c1f44', conversation: plainName };
   const seed = {
     ...(state ? { pocket: { base, token: 'pbt_' + 'a'.repeat(43), name: 'Office desktop' } } : {}),
     ...(params.get('include') === 'off' ? { pocketInclude: false } : {}),
+    pocketListsV: 2,
+    ...(lists ? { pocketNever: '*.bankofamerica.com\n*.chase.com\nbooks.zoho.com/app/billing', pocketLook: 'mail.google.com\nbooks.zoho.com' } : {}),
+    ...(lent ? { pocketAttaches: { [attachId]: lent === 'tab'
+      ? { id: attachId, tabId: 2, windowId: 1, site: 'www.example.com', pattern: 'https://www.example.com/*', ...heldBy, since: now - 14 * 60_000, boot: 'preview' }
+      : { id: attachId, mode: lent, tabId: lent === 'agent' ? 41 : 2, windowId: lent === 'agent' ? 9 : 1, site: '', pattern: '<all_urls>', ...heldBy, since: now - 14 * 60_000, boot: 'preview', opened: lent === 'agent' ? [41] : [] } } } : {}),
   };
+  const sessionSeed = {
+    pocketBoot: 'preview',
+    ...(asking ? { pocketAsks: { tr_preview: { id: 'tr_preview', kind: asking, session: '5f0c2a9e-41d7-4c1b-9a63-2e8b7d0c1f44', conversation: plainName,
+      ...(asking === 'use' ? { tabId: 2, site: 'www.example.com', title: 'How to size a PoE switch for a 16-camera system' } : { tabId: null, site: '', title: '' }), at: now - 20_000 } } } : {}),
+    ...(params.get('note') ? { pocketTabNote: { tabId: null, tone: 'err', at: now - 2000, text: params.get('note') === 'private'
+      ? 'Close your other private (Incognito) windows first. Chrome keeps one private session for all of them, so an agent browser opened now would be signed in wherever they are.'
+      : 'The agent browser is a private window, and Chrome has not let Pocket for Chrome use those yet. Turn on Allow in Incognito for it in Chrome’s settings.' } } : {}),
+  };
+  const activity = [
+    { at: now - 13 * 60_000, did: 'listed the tabs', site: '' },
+    { at: now - 12 * 60_000, did: 'switched to a tab', site: 'criticalvue.example.com' },
+    { at: now - 11 * 60_000, did: 'read the page', site: 'criticalvue.example.com' },
+    { at: now - 9 * 60_000, did: 'clicked “Cameras offline (4)”', site: 'criticalvue.example.com' },
+    { at: now - 4 * 60_000, did: 'opened books.zoho.com in a new tab', site: 'books.zoho.com' },
+    { at: now - 60_000, did: 'read the page', site: 'books.zoho.com' },
+  ];
   const chatId = '5f0c2a9e-41d7-4c1b-9a63-2e8b7d0c1f44';
-  const chatTitle = params.get('chat') === 'long' ? 'Lox Club camera outage: P22 keeps dropping after the IDF-D switch swap on Tuesday night' : 'Lox Club camera outage';
+  const chatTitle = params.get('chat') === 'long' ? 'Lox Club camera outage: P22 keeps dropping after the IDF-D switch swap on Tuesday night'
+    : plainName;
   const pocketTab = { id: 7, windowId: 3, index: 0, lastAccessed: Date.now() - 60_000, title: 'Pocket', url: base + (params.get('chat') ? '/#/chat/' + chatId : '/#/') };
   const statuses = {
     attention: { counts: { running: 2, waiting: 2, approvals: 1, questions: 0 }, waiting: [{ title: 'Yamato quote QT-011204: confirm the camera count', path: '/#/chat/abc' }, { title: 'Oaks NVR firmware check', path: '/#/chat/def' }], tasks: { open: 12, due: 3 }, inbox: { new: 4 }, paused: false },
@@ -46,6 +88,13 @@
     if (state === 'unpaired') return json(401, { error: 'This browser is not paired with this Pocket.', code: 'bad_token' });
     const where = new URL(String(url)).pathname;
     if (where === '/api/bridge/status') return json(200, { ok: true, version: '1.136.0', device: { id: 'bd-00000001', name: 'Office desktop' }, checkedAt: Date.now(), ...(statuses[state] || statuses.attention) });
+    if (where.startsWith('/api/bridge/tab/') && (init.method || 'GET') === 'GET') {
+      if (!lent) return json(404, { error: 'Pocket is not using that tab any more.', code: 'no_tab' });
+      const wide = lent !== 'tab';
+      return json(200, { ok: true, paused: state === 'paused', conversation: { session: heldBy.session, title: heldBy.conversation, path: '/#/chat/' + heldBy.session },
+        attach: { id: attachId, mode: lent, session: heldBy.session, deviceName: 'Office desktop', tabId: 2, site: wide ? 'books.zoho.com' : 'www.example.com', title: wide ? 'Invoices · Zoho Books' : 'How to size a PoE switch for a 16-camera system', since: now - 14 * 60_000, actions: wide ? 6 : 2, last: 'read the page' },
+        log: wide ? activity : activity.slice(2, 4).map(l => ({ ...l, site: 'www.example.com' })) });
+    }
     if (where.startsWith('/api/bridge/conversation/')) {
       const id = decodeURIComponent(where.split('/').pop());
       return id === chatId ? json(200, { ok: true, session: id, title: chatTitle }) : json(404, { error: 'There is no such conversation in Pocket.', code: 'no_conversation' });
@@ -88,18 +137,25 @@
   };
   const page = params.get('page') === 'none'
     ? { id: 2, windowId: 1, index: 1, title: 'New Tab', url: 'chrome://newtab/' }
+    : params.get('site') === 'blocked' ? { id: 2, windowId: 1, index: 1, title: 'Accounts · Bank of America', url: 'https://secure.bankofamerica.com/myaccounts/' }
+    : params.get('site') === 'look' ? { id: 2, windowId: 1, index: 1, title: 'Inbox (3) · Gmail', url: 'https://mail.google.com/mail/u/0/' }
     : { id: 2, windowId: 1, index: 1, title: 'How to size a PoE switch for a 16-camera system', url: 'https://www.example.com/guides/poe-switch-sizing' };
+  const holds = new Set(['https://pocket.example/*', ...(params.get('all') === 'on' || (lent && lent !== 'tab') ? ['<all_urls>'] : []), ...(lent === 'tab' ? ['https://www.example.com/*'] : [])]);
+  const permAdded = listeners(), permRemoved = listeners();
 
   window.chrome = {
     runtime: {
       id: 'previewpreviewpreviewpreviewprev',
       getURL: p => p,
       getManifest: () => ({ version: '0.2.0' }),
-      sendMessage: async msg => { log('sendMessage', msg); return { ok: true }; },
+      // Answered in a later task, as Chrome does: by then the click that sent it is over (its currentTarget is null).
+      sendMessage: async msg => { log('sendMessage', msg); await new Promise(r => setTimeout(r, 0)); return { ok: true }; },
       openOptionsPage: () => log('openOptionsPage'),
       onMessage: listeners(),
     },
-    storage: { local: area('local', seed), session: area('session', {}), sync: area('sync', {}), onChanged },
+    storage: { local: area('local', seed), session: area('session', sessionSeed), sync: area('sync', {}), onChanged },
+    extension: { isAllowedIncognitoAccess: async () => params.get('inc') === 'on' || lent === 'agent' },
+    commands: { getAll: async () => [{ name: 'take-back', shortcut: 'Alt+Shift+P', description: 'Take Chrome back from Pocket' }] },
     tabs: {
       query: async q => (q.active ? [{ ...page }] : q.url ? [{ ...pocketTab }] : []),
       update: async (...a) => { log('tabs.update', ...a); return {}; },
@@ -115,7 +171,12 @@
       },
     },
     windows: { update: async (...a) => log('windows.update', ...a), getAll: async () => [{ id: 1, type: 'normal' }, { id: 3, type: 'app' }] },
-    permissions: { contains: async () => true, request: async o => { log('permissions.request', o); return true; }, remove: async o => { log('permissions.remove', o); return true; } },
+    permissions: {
+      contains: async o => (o.permissions || []).every(p => p !== 'tabs' || params.get('tabs') === 'on') && (o.origins || []).every(x => holds.has(x) || (holds.has('<all_urls>'))),
+      request: async o => { log('permissions.request', o); for (const x of o.origins || []) holds.add(x); permAdded.fire(o); return true; },
+      remove: async o => { log('permissions.remove', o); for (const x of o.origins || []) holds.delete(x); permRemoved.fire(o); return true; },
+      onAdded: permAdded, onRemoved: permRemoved,
+    },
     action: { setBadgeText: async o => log('badge', o), setBadgeBackgroundColor: async () => {}, setBadgeTextColor: async () => {}, setTitle: async o => log('title', o) },
   };
 })();

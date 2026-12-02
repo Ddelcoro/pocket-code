@@ -8,6 +8,11 @@
 // sits in the Working row before Stop and the strip sits under that row. The owner's Allow test on 2026-12-02 found both
 // missing there. This checks the button opens the picker mid-reply, a tab lent from the extension's popup shows with Take
 // it back, Take it back ends it on the server, and Stop brings the button back beside the paperclip.
+//
+// All of Chrome and the agent browser (Slice D): the picker offers both for a browser whose extension is 0.4.0 or later,
+// the ask waits on the click in Chrome, the strip says Using Chrome on <browser> with the site in use, Activity lists
+// what the conversation did without page text, Take it back ends it, an agent browser reads Close it, and completing the
+// conversation ends it. A browser with an older extension is told to update instead.
 // Screenshots go to POCKET_TABS_SHOTS (default /tmp/chrome-tabs-shots), at 1440 and 390. axe runs on the message box in
 // both working states. With POCKET_DESIGN_DETECT (the path of impeccable's launcher) its detector scans the rendered
 // page at both widths with a tab in use, and the findings are written beside the screenshots.
@@ -57,6 +62,7 @@ const TABS = [
 const detect = process.env.POCKET_DESIGN_DETECT || '', debugPort = detect ? await freePort() : 0;
 const browser = await puppeteer.launch({ executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/opt/google/chrome/chrome', headless: true, args: ['--no-sandbox', ...(debugPort ? ['--remote-debugging-port=' + debugPort] : [])] });
 const errors = [], t0 = Date.now(), asks = [];
+let extVersion = ''; // what the stand-in extension says it is: an old one first, then 0.4.0 with private windows allowed
 let p = null, stop = false;
 try {
   assert.equal((await call('/settings', { bridge: true })).status, 200);
@@ -70,7 +76,7 @@ try {
   // The stand-in extension: answers the tab list, and reports that Chrome could not come forward for an ask.
   (async () => {
     while (!stop) {
-      const r = await ext('/bridge/poll?wait=5').catch(() => null);
+      const r = await ext('/bridge/poll?wait=5' + extVersion).catch(() => null);
       for (const m of r?.body?.msgs || []) {
         if (m.type === 'tabs') await ext('/bridge/reply', { id: m.id, ok: true, data: { tabs: TABS } });
         if (m.type === 'ask') { asks.push(m.request); await ext('/bridge/request/' + m.request.id, { state: 'fallback' }); }
@@ -85,7 +91,13 @@ try {
   await p.setCookie({ name: 'pc_auth', value: cookie, url: base });
   await p.setViewport({ width: 1440, height: 900 });
   await p.goto(base + '/#/chat/' + id); await p.waitForSelector('#box');
-  const shot = name => p.screenshot({ path: path.join(shots, name + '.png') });
+  // A picture of what the owner sees once things settle: the sheet has faded in, and the toast is out of the way.
+  const shot = async name => {
+    await p.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => { }))));
+    await p.evaluate(() => document.querySelector('#toast')?.classList.remove('show'));
+    await sleep(120);
+    await p.screenshot({ path: path.join(shots, name + '.png') });
+  };
   const attach = async () => (await call('/chrome/state?session=' + id)).body.attach;
   const scan = async name => {
     if (!await p.evaluate(() => typeof axe !== 'undefined')) await p.addScriptTag({ path: path.join(repo, 'node_modules/axe-core/axe.min.js') });
@@ -159,6 +171,84 @@ try {
   await p.waitForSelector('#composer-actions #c-tab');
   assert.equal(await p.$('.workrow'), null);
   assert.equal(await p.$eval('#c-tab', b => b.className), 'icon');
+
+  console.log('All of Chrome: an older extension is told to update, 0.4.0 is offered both modes');
+  const state = async () => (await call('/chrome/state?session=' + id)).body;
+  assert.equal((await state()).devices[0].wide, false, 'an extension that sends no version is not offered the wide modes');
+  await p.click('#c-tab'); await p.waitForSelector('.tab-list .opt');
+  assert.equal(await p.$('[data-wide]'), null, 'no wide buttons for an old extension');
+  assert.match(await p.$eval('.tab-sheet', e => e.innerText), /update Pocket for Chrome on Office desktop to 0\.4\.0 or later/);
+  assert.equal((await call('/chrome/ask', { session: id, device: (await state()).devices[0].id, kind: 'chrome' })).body?.code, 'old_extension', 'and Pocket refuses the ask');
+  await p.keyboard.press('Escape'); await p.waitForFunction(() => !document.querySelector('.tab-sheet'));
+  extVersion = '&v=0.4.0&inc=1';
+  for (let i = 0; ; i++) { if ((await state()).devices[0].wide) break; if (i > 200) throw new Error('the newer extension never showed'); await sleep(50); }
+  assert.equal((await state()).devices[0].incognito, true);
+  await p.click('#c-tab'); await p.waitForSelector('#tab-wide [data-wide="chrome"]');
+  assert.deepEqual(await p.$$eval('#tab-wide .trusted-row', rs => rs.map(r => [r.querySelector('.job-key-name').textContent, r.querySelector('button').textContent, r.querySelector('button').getAttribute('aria-label')])),
+    [['All of Chrome', 'Lend', 'Lend all of Chrome'], ['An agent browser', 'Start', 'Start an agent browser']]);
+  assert.equal(await p.$eval('.tab-acts [data-act=log]', b => b.textContent), 'Activity');
+  await shot('wide-picker-1440');
+
+  console.log('All of Chrome: the ask waits on Chrome, the strip, Activity and Take it back');
+  const before = asks.length;
+  await p.click('#tab-wide [data-wide="chrome"]');
+  await p.waitForFunction(() => /Click the Pocket button in Chrome on Office desktop, then Let it use all of Chrome/.test(document.querySelector('#tab-wait-line')?.innerText || ''));
+  assert.equal(await p.$eval('.tab-sheet h2', h => h.textContent), 'All of Chrome');
+  for (let i = 0; asks.length === before; i++) { if (i > 200) throw new Error('the extension never got the ask'); await sleep(50); }
+  const wideAsk = asks[asks.length - 1];
+  assert.equal(wideAsk.kind, 'chrome'); assert.equal(await attach(), null, 'nothing is lent until the click in Chrome');
+  assert.equal((await ext('/bridge/request/' + wideAsk.id + '/allow', {})).status, 200);
+  await p.waitForFunction(() => /Using Chrome on Office desktop/.test(document.querySelector('#attrow .tab-live')?.innerText || ''));
+  await p.waitForFunction(() => !document.querySelector('.tab-sheet'));
+  const lent = await attach(); assert.equal(lent.mode, 'chrome');
+  assert.deepEqual(await p.$$eval('#attrow .tab-live button', bs => bs.map(b => b.innerText.trim())), ['Activity', 'Take it back']);
+  await shot('wide-in-use-1440'); await scan('wide-in-use-1440');
+  await p.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 });
+  await p.waitForSelector('#attrow .tab-live');
+  const narrow = await p.evaluate(() => {
+    const bs = [...document.querySelectorAll('#attrow .tab-live button')].map(b => b.getBoundingClientRect());
+    return { overflow: document.documentElement.scrollWidth > innerWidth, shown: bs.every(b => b.width > 0 && b.left >= 0 && b.right <= innerWidth) };
+  });
+  assert.equal(narrow.overflow, false, 'no sideways scroll at 390 with all of Chrome lent'); assert.equal(narrow.shown, true, 'Activity and Take it back are on screen at 390');
+  await shot('wide-in-use-390'); await scan('wide-in-use-390');
+  await p.setViewport({ width: 1440, height: 900 });
+  await p.waitForSelector('#attrow .tab-live');
+  await p.evaluate(() => document.querySelector('#attrow .tab-live [data-act=log]').click());
+  await p.waitForFunction(() => /All of Chrome on Office desktop/.test(document.querySelector('.tab-sheet .sheet-name')?.innerText || ''));
+  assert.match(await p.$eval('#tab-log-when', e => e.textContent), /^In use since \d+:\d\d\s?[AP]M\. Nothing done yet\.$/);
+  assert.equal(await p.$('.tab-sheet .tab-log'), null, 'no list until it has done something');
+  await shot('wide-activity-1440');
+  // The list's layout, with a sample of actions over the server's answer (its own list is checked in bridge-routes).
+  await p.evaluate(() => {
+    const real = window.api, t = Date.now(); window.__api = real;
+    const did = [['listed the open tabs', ''], ['switched to another tab', 'cams.example.com'], ['read the page', 'cams.example.com'], ['clicked “Specifications”', 'cams.example.com'], ['opened books.example.com in a new tab', 'books.example.com'], ['read the page', 'books.example.com']];
+    window.api = (u, o) => /^\/chrome\/activity/.test(u) ? real(u, o).then(r => ({ ...r, attach: { ...r.attach, actions: 14, site: 'books.example.com' }, log: did.map(([d, site], i) => ({ at: t - (did.length - i) * 41000, did: d, site })) })) : real(u, o);
+  });
+  await p.click('#tab-log-again');
+  await p.waitForFunction(() => document.querySelectorAll('.tab-sheet .tab-log li').length === 6);
+  assert.match(await p.$eval('#tab-log-when', e => e.textContent), /14 actions, the last 6 shown, newest first\.$/);
+  assert.deepEqual(await p.$eval('.tab-sheet .tab-log li', li => [...li.children].map(c => c.className)), ['at', 'did', 'on']);
+  assert.equal(await p.$eval('.tab-sheet .tab-log li .did', e => e.textContent), 'read the page', 'newest first');
+  await shot('wide-activity-sample-1440');
+  await p.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 }); await shot('wide-activity-sample-390'); await p.setViewport({ width: 1440, height: 900 });
+  await p.evaluate(() => { window.api = window.__api; delete window.__api; });
+  await p.click('#tab-log-again');
+  await p.waitForFunction(() => !document.querySelector('.tab-sheet .tab-log') && document.querySelector('#tab-log-back'));
+  await p.evaluate(() => document.querySelector('#tab-log-back').click());
+  await p.waitForFunction(() => !document.querySelector('.tab-live'));
+  assert.equal(await attach(), null, 'Take it back in the Activity sheet ended it on the server');
+  await p.waitForFunction(() => /you took it back/.test(document.querySelector('.tab-sheet')?.innerText || ''));
+  assert.equal(await p.$('#tab-log-back'), null, 'an ended session has nothing to take back');
+  await p.keyboard.press('Escape'); await p.waitForFunction(() => !document.querySelector('.tab-sheet'));
+
+  console.log('Agent browser: lent from the popup it reads Agent browser and Close it, and completing the conversation ends it');
+  assert.equal((await ext('/bridge/tab/attach', { session: id, mode: 'agent', tabId: 31 })).status, 200);
+  await p.waitForFunction(() => /Agent browser on Office desktop/.test(document.querySelector('#attrow .tab-live')?.innerText || ''));
+  assert.deepEqual(await p.$$eval('#attrow .tab-live button', bs => bs.map(b => b.innerText.trim())), ['Activity', 'Close it']);
+  await shot('agent-in-use-1440');
+  assert.equal((await call('/session/' + id + '/release', {})).status, 200);
+  for (let i = 0; await attach(); i++) { if (i > 200) throw new Error('completing the conversation did not end the agent browser'); await sleep(50); }
+  assert.equal((await call('/chrome/activity?session=' + id)).body.last?.reason, 'completed');
 
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, chromeTabsLive: true, seconds: Math.round((Date.now() - t0) / 1000), screenshots: shots }));

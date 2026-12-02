@@ -4,16 +4,21 @@
    may read and click in that tab until it is taken back). Chrome's own prompt on that computer is the gate, so Pocket only
    asks and then shows Finish on <browser> while it waits. While a tab is in use the message box shows a strip with Take it
    back.
+   1.140.0 (Slice D): the same sheet offers Use all of Chrome and Start an agent browser (a private window on that
+   computer with none of the owner's logins) when that browser's extension is 0.4.0 or later. Neither has a timer: it ends
+   on Take it back, when the conversation is completed, on Pause all, or when Chrome restarts. Activity lists what the
+   conversation did in Chrome and on which site (never the pages' text).
    Server contract (all owner routes, Pocket's own sign-in cookie):
-     GET  /api/chrome/state?session=<id>  -> { on, paused, devices:[{id,name,reachable}],
-          attach: {id, device, deviceName, tabId, title, site, since, actions, last} | null,
-          request: {id, kind:'use'|'copy'|'list', device, deviceName, tabId, title, site,
+     GET  /api/chrome/state?session=<id>  -> { on, paused, devices:[{id,name,reachable,wide,incognito}],
+          attach: {id, mode:'tab'|'chrome'|'agent', device, deviceName, tabId, title, site, since, actions, last} | null,
+          request: {id, kind:'use'|'copy'|'list'|'chrome'|'agent', device, deviceName, tabId, title, site,
                     state:'asking'|'fallback'|'done'|'declined'|'failed'|'cancelled', message?} | null }
      POST /api/chrome/tabs    { device }                                   -> { ok, device:{id,name}, tabs:[{tabId, windowId,
           window, title, site, active, blocked:null|'own'|'never'|'page'}] }; 409 need_tabs_permission; 503 unreachable
      POST /api/chrome/ask     { session, device, kind, tabId?, site?, title? } -> { ok, request }
      POST /api/chrome/cancel  { session }                                  -> { ok }
      POST /api/chrome/release { session }                                  -> { ok }
+     GET  /api/chrome/activity?session=<id> -> { ok, attach, log:[{at, did, site}], last: {…attach, log, endedAt, reason} | null }
    The state is asked for every 5 seconds while a conversation is open and the bridge is on, every 60 seconds while it is
    off or the answer failed, every 1.5 seconds while Finish on <browser> is showing, and not at all while no conversation is
    open or the window is hidden. Tab titles and addresses live in this file's variables only: never in localStorage,
@@ -21,7 +26,14 @@
    (api, esc, toast, mountSheet, IC, refreshSessions, chatId, tb) are there by then. */
 const ChromeTabs = (() => {
   const POLL_ON = 5000, POLL_OFF = 60000, POLL_WAIT = 1500;
-  const WHY = { own: 'Pocket can’t use its own site', never: 'On your never-touch list', page: 'Not a web page' };
+  const WHY = { own: 'Pocket can’t use its own site', never: 'On your block list', page: 'Not a web page' };
+  // All of Chrome and the agent browser: what the sheet, the strip and the toasts call them.
+  const WIDE = {
+    chrome: { go: 'Lend all of Chrome', then: 'Let it use all of Chrome', strip: 'Using Chrome', done: 'This conversation can use Chrome now', back: 'Took Chrome back', stop: 'Take it back' },
+    agent: { go: 'Start an agent browser', then: 'Start an agent browser', strip: 'Agent browser', done: 'The agent browser is open', back: 'Closed the agent browser', stop: 'Close it' },
+  };
+  const ENDED = { owner: 'you took it back', completed: 'the conversation was completed', paused: 'Pocket was paused', closed: 'it was closed', moved: 'the tab went to another site',
+    blocked: 'Chrome stopped allowing it', restart: 'Chrome or Pocket restarted', replaced: 'something else was lent instead', removed: 'the browser was removed', bridge_off: 'the browser bridge was switched off', agent: 'the conversation gave it back' };
   const OFF = { on: false, paused: false, devices: [], attach: null, request: null };
   let st = null, stSession = null, failed = false;   // the last answer, the conversation it belongs to, whether the last ask failed
   let timer = null, busy = null, lastDevice = null;
@@ -34,15 +46,15 @@ const ChromeTabs = (() => {
   const reachable = () => (st && Array.isArray(st.devices) ? st.devices.filter(d => d.reachable) : []);
   const pending = r => Boolean(r) && (r.state === 'asking' || r.state === 'fallback');
   const waiting = () => Boolean(sheetEl && sheetEl.isConnected && view && view.kind === 'wait');
-  const sign = s => s ? JSON.stringify([s.on, s.paused, (s.devices || []).map(d => [d.id, d.name, d.reachable]),
-    s.attach && [s.attach.id, s.attach.title, s.attach.site], s.request && [s.request.id, s.request.state, s.request.message, s.request.site]]) : '';
+  const sign = s => s ? JSON.stringify([s.on, s.paused, (s.devices || []).map(d => [d.id, d.name, d.reachable, d.wide, d.incognito]),
+    s.attach && [s.attach.id, s.attach.mode, s.attach.title, s.attach.site], s.request && [s.request.id, s.request.state, s.request.message, s.request.site]]) : '';
 
   /* ---------- the state, and when to ask for it ---------- */
   function norm(a) {
     const o = a && typeof a === 'object' ? a : {};
     return {
       on: Boolean(o.on), paused: Boolean(o.paused),
-      devices: (Array.isArray(o.devices) ? o.devices : []).filter(d => d && typeof d.id === 'string').map(d => ({ id: d.id, name: String(d.name || 'Browser'), reachable: Boolean(d.reachable) })),
+      devices: (Array.isArray(o.devices) ? o.devices : []).filter(d => d && typeof d.id === 'string').map(d => ({ id: d.id, name: String(d.name || 'Browser'), reachable: Boolean(d.reachable), wide: Boolean(d.wide), incognito: Boolean(d.incognito) })),
       attach: o.attach && typeof o.attach === 'object' ? o.attach : null,
       request: o.request && typeof o.request === 'object' ? o.request : null,
     };
@@ -97,7 +109,7 @@ const ChromeTabs = (() => {
     else {
       if (!b) {
         b = document.createElement('button'); b.id = 'c-tab'; b.type = 'button'; b.innerHTML = IC.globe;
-        b.setAttribute('aria-label', 'Use a Chrome tab'); b.title = 'Use a Chrome tab'; b.setAttribute('aria-haspopup', 'dialog');
+        b.setAttribute('aria-label', 'Use Chrome'); b.title = 'Use Chrome'; b.setAttribute('aria-haspopup', 'dialog');
       }
       if (work) {
         b.className = 'icon wbell' + (known.attach ? ' on' : '');
@@ -118,22 +130,30 @@ const ChromeTabs = (() => {
     const row = document.getElementById('attrow') || document.getElementById('tabrow'); if (!row) return; // tabrow: the same strip under the Working row
     let strip = row.querySelector('.tab-live');
     if (!att) { strip?.remove(); return; }
-    const key = [att.id, att.title, att.site].join('\n');
+    const key = [att.id, att.mode, att.title, att.site].join('\n');
     if (strip && strip.dataset.key === key) return;
     strip?.remove();
     strip = document.createElement('span'); strip.className = 'afile tab-live'; strip.dataset.key = key;
-    const name = String(att.title || '').trim(), site = String(att.site || '').trim();
-    strip.innerHTML = `${IC.globe}<span class="n">Using Chrome tab: ${esc(name || site)}${name && site ? ` <span class="h">· ${esc(site)}</span>` : ''}</span><button class="chip" type="button" aria-label="Take back the Chrome tab${name ? ': ' + esc(name) : ''}">Take it back</button>`;
-    strip.querySelector('button').onclick = ev => release(ev.currentTarget);
+    const name = String(att.title || '').trim(), site = String(att.site || '').trim(), w = WIDE[att.mode];
+    if (w) {
+      // All of Chrome or the agent browser: on which computer, and the site it is on now.
+      strip.innerHTML = `${IC.globe}<span class="n">${w.strip} on ${esc(att.deviceName || 'your browser')}${site ? ` <span class="h">· ${esc(site)}</span>` : ''}</span><button class="chip" type="button" data-act="log">Activity</button><button class="chip" type="button" data-act="back" aria-label="${att.mode === 'agent' ? 'Close the agent browser' : 'Take Chrome back'}">${w.stop}</button>`;
+      strip.querySelector('[data-act=log]').onclick = () => showActivity();
+    } else {
+      strip.innerHTML = `${IC.globe}<span class="n">Using Chrome tab: ${esc(name || site)}${name && site ? ` <span class="h">· ${esc(site)}</span>` : ''}</span><button class="chip" type="button" data-act="back" aria-label="Take back the Chrome tab${name ? ': ' + esc(name) : ''}">Take it back</button>`;
+    }
+    strip.querySelector('[data-act=back]').onclick = ev => release(ev.currentTarget);
     row.append(strip);
   }
   async function release(btn) {
     const id = sid(); if (!id) return;
     btn.disabled = true;
     try {
+      const mode = st && stSession === id && st.attach ? st.attach.mode : 'tab';
       await api('/chrome/release', { method: 'POST', body: JSON.stringify({ session: id }) });
       if (st && stSession === id) st.attach = null;
-      signature = ''; paint(); toast('Took the Chrome tab back'); kick();
+      signature = ''; paint(); toast(WIDE[mode] ? WIDE[mode].back : 'Took the Chrome tab back'); kick();
+      if (view && view.kind === 'activity') showActivity();
     } catch (e) { if (e.message !== 'login') toast(e.message || 'Could not take the tab back'); if (btn.isConnected) btn.disabled = false; }
   }
 
@@ -142,7 +162,7 @@ const ChromeTabs = (() => {
     if (sheetEl && sheetEl.isConnected) return sheetEl;
     const scrim = document.createElement('div'); scrim.className = 'scrim';
     const sh = document.createElement('div'); sh.className = 'sheet tab-sheet';
-    sh.innerHTML = '<h2>Chrome tabs</h2>';
+    sh.innerHTML = '<h2>Chrome</h2>';
     mountSheet(scrim, sh, document.getElementById('c-tab'));
     sheetEl = sh;
     return sh;
@@ -169,6 +189,52 @@ const ChromeTabs = (() => {
     showPicker();
   }
 
+  /* all of Chrome and the agent browser: two rows at the top of the sheet, wherever it lists a browser's tabs or can't.
+     What each is, and one button; the same words as the popup in Chrome. */
+  function wideHTML(dev) {
+    if (!dev.wide) return `<p class="sheet-help" id="tab-wide-old">To lend all of Chrome or start an agent browser, update Pocket for Chrome on ${esc(dev.name)} to 0.4.0 or later.</p>`;
+    const row = (kind, name, note, go) => `<li class="trusted-row"><span class="job-key-text"><span class="job-key-name">${name}</span><span class="title-note">${note}</span></span><button class="chip" type="button" data-wide="${kind}" aria-label="${WIDE[kind].go}">${go}</button></li>`;
+    return `<ul class="trusted-list" id="tab-wide" aria-label="All of Chrome, or an agent browser">
+        ${row('chrome', 'All of Chrome', 'Every tab in your ordinary windows, signed in as you. Never your block list.', 'Lend')}
+        ${row('agent', 'An agent browser', `A private window with none of your logins.${dev.incognito ? '' : ' Needs Allow in Incognito switched on first.'}`, 'Start')}
+      </ul>
+      <p class="sheet-help" id="tab-wide-help">Either lasts until you take it back or complete this conversation. You confirm in Chrome on ${esc(dev.name)}.</p>`;
+  }
+  const logHTML = '<button class="chip" type="button" data-act="log">Activity</button>';
+  function bindWide(dev) {
+    sheetEl.querySelectorAll('[data-wide]').forEach(b => { b.onclick = () => { if (!(st && st.paused)) ask(b.dataset.wide, dev, null); }; });
+    const log = sheetEl.querySelector('.tab-acts [data-act=log]'); if (log) log.onclick = () => showActivity();
+  }
+
+  /* what the conversation did in Chrome: time, what, which site. Read when opened and on Refresh; never the pages' text. */
+  const clock = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  async function showActivity() {
+    const id = sid(); if (!id) return;
+    const seq = ++loadSeq;
+    view = { kind: 'activity' };
+    fill('<h2>Chrome activity</h2><p class="sheet-help" role="status">Loading…</p>');
+    const live = () => seq === loadSeq && sid() === id && sheetEl && sheetEl.isConnected;
+    let r;
+    try { r = await api('/chrome/activity?session=' + encodeURIComponent(id), { cache: 'no-store' }); }
+    catch (e) { if (e.message !== 'login' && live()) fill(`<h2>Chrome activity</h2><p class="sheet-help" role="alert">${esc(e.message || 'Could not load the activity')}</p>`); return; }
+    if (!live()) return;
+    const a = r.attach || r.last, log = (r.attach ? r.log : r.last && r.last.log) || [];
+    if (!a) { fill('<h2>Chrome activity</h2><p class="sheet-help">This conversation has not used Chrome in the last day.</p>'); return; }
+    const what = a.mode === 'chrome' ? 'All of Chrome' : a.mode === 'agent' ? 'An agent browser' : `A tab${a.site ? ' on ' + a.site : ''}`;
+    const when = r.attach ? `In use since ${clock(a.since)}.` : `From ${clock(a.since)} to ${clock(a.endedAt)}. It ended because ${ENDED[a.reason] || 'it ended'}.`;
+    const n = Number(a.actions) || 0;
+    const count = !n ? (r.attach ? 'Nothing done yet.' : 'Nothing was done.') : `${n} action${n === 1 ? '' : 's'}${log.length < n ? `, the last ${log.length} shown` : ''}, newest first.`;
+    // Newest first: when, what it did, and the site it was on (never an address, a title or page text).
+    const rows = log.slice().reverse().map(l => `<li><span class="at">${esc(clock(l.at))}</span><span class="did">${esc(l.did)}</span><span class="on">${esc(l.site || '')}</span></li>`).join('');
+    fill(`<h2>Chrome activity</h2>
+      <p class="sheet-name">${esc(what)} on ${esc(a.deviceName || 'your browser')}</p>
+      <p class="sheet-help" id="tab-log-when">${esc(when)} ${count}</p>
+      ${rows ? `<ol class="tab-log" aria-label="What it did, newest first">${rows}</ol>` : ''}
+      <div class="tab-acts"><button class="chip" type="button" id="tab-log-again">Refresh</button>${r.attach ? `<button class="chip" type="button" id="tab-log-back">${(WIDE[a.mode] || { stop: 'Take it back' }).stop}</button>` : ''}</div>`);
+    $s('#tab-log-again').onclick = () => showActivity();
+    const back = $s('#tab-log-back'); if (back) back.onclick = ev => release(ev.currentTarget);
+  }
+
   /* the picker */
   const chipsHTML = dev => reachable().length < 2 ? '' : `<div class="tab-browsers" role="group" aria-label="Browser">${reachable().map(d =>
     `<button class="chip${d.id === dev.id ? ' set' : ''}" type="button" data-device="${esc(d.id)}" aria-pressed="${d.id === dev.id}">${esc(d.name)}</button>`).join('')}</div>`;
@@ -182,13 +248,14 @@ const ChromeTabs = (() => {
     lastDevice = dev.id;
     const seq = ++loadSeq, id = sid();
     view = { kind: 'loading', device: dev };
-    fill(`<h2>Chrome tabs</h2>${chipsHTML(dev)}<p class="sheet-help" role="status">Loading the tabs from ${esc(dev.name)}…</p>`);
+    fill(`<h2>Chrome</h2>${chipsHTML(dev)}<p class="sheet-help" role="status">Loading the tabs from ${esc(dev.name)}…</p>`);
     bindChips();
     const live = () => seq === loadSeq && sid() === id && sheetEl && sheetEl.isConnected;
     try {
-      const r = await api('/chrome/tabs', { method: 'POST', body: JSON.stringify({ device: dev.id }), cache: 'no-store' });
+      // The browser's state is read again with its tabs: an extension updated a moment ago is offered all of Chrome at once.
+      const [r] = await Promise.all([api('/chrome/tabs', { method: 'POST', body: JSON.stringify({ device: dev.id }), cache: 'no-store' }), Promise.resolve(refresh()).catch(() => { })]);
       if (!live()) return;
-      view = { kind: 'picker', device: dev, tabs: Array.isArray(r.tabs) ? r.tabs.filter(t => t && t.tabId !== undefined) : [], sel: null };
+      view = { kind: 'picker', device: reachable().find(d => d.id === dev.id) || dev, tabs: Array.isArray(r.tabs) ? r.tabs.filter(t => t && t.tabId !== undefined) : [], sel: null };
       view.sel = view.tabs.find(t => t.active && !t.blocked) || null;
       renderPicker();
     } catch (e) {
@@ -196,8 +263,8 @@ const ChromeTabs = (() => {
       if (e.code === 'need_tabs_permission') { showFirst(dev); return; }
       if (e.code === 'unreachable' || e.status === 503) { closeSheet(); toast(`Pocket for Chrome on ${dev.name} isn’t answering. Check that the browser is open.`); return; }
       view = { kind: 'loading', device: dev };
-      fill(`<h2>Chrome tabs</h2>${chipsHTML(dev)}<p class="sheet-help" role="alert">${esc(e.message || 'Could not load the tabs')}</p>`);
-      bindChips();
+      fill(`<h2>Chrome</h2>${chipsHTML(dev)}${wideHTML(dev)}<p class="sheet-help" role="alert">${esc(e.message || 'Could not load the tabs')}</p><div class="tab-acts">${logHTML}</div>`);
+      bindChips(); bindWide(dev);
     }
   }
   function rowHTML(t, i, sel) {
@@ -216,12 +283,13 @@ const ChromeTabs = (() => {
     const list = groups.length ? groups.map((g, gi) => `<div class="tab-win" role="group" aria-labelledby="tab-g${gi}"><div class="tab-group" id="tab-g${gi}">${esc(device.name)}${g.n ? ` · window ${esc(g.n)}` : ''}</div>${g.rows.map(([t, i]) => rowHTML(t, i, t === sel)).join('')}</div>`).join('')
       : '<p class="sheet-help">This browser has no open tabs to show.</p>';
     const a = st && st.attach;
-    fill(`<h2>Chrome tabs</h2>${chipsHTML(device)}
+    fill(`<h2>Chrome</h2>${chipsHTML(device)}${wideHTML(device)}
+      <h3 class="tab-group tab-one">One tab</h3>
       <div class="sheet-find"><div class="session-search">${IC.search}<input type="search" aria-label="Search tabs" placeholder="Search tabs" autocomplete="off" spellcheck="false" enterkeyhint="go" data-no-autofocus></div><p class="sheet-search-status" role="status"></p></div>
       <div class="tab-list">${list}</div>
-      <div class="tab-acts"><button class="chip" type="button" data-act="copy">Attach a copy</button><button class="primary" type="button" data-act="use">Let it use this tab</button></div>
-      <p class="sheet-help" id="tab-help">Attach a copy adds the page’s text and a screenshot to your message, once. Let it use this tab lets this conversation read and click in it until you take it back; Chrome asks you to allow the site first.${a ? ' Choosing another tab takes back the one in use.' : ''}</p>`);
-    bindChips();
+      <div class="tab-acts">${logHTML}<button class="chip" type="button" data-act="copy">Attach a copy</button><button class="primary" type="button" data-act="use">Let it use this tab</button></div>
+      <p class="sheet-help" id="tab-help">Attach a copy adds the page’s text and a screenshot to your message, once. Let it use this tab lets this conversation read and click in that tab, on that site, until you take it back.${a ? ' Lending something else takes back what this conversation has now.' : ''}</p>`);
+    bindChips(); bindWide(device);
     const sh = sheetEl, rows = [...sh.querySelectorAll('.tab-list .opt')], input = sh.querySelector('.sheet-find input'), status = sh.querySelector('.sheet-search-status');
     const choose = t => {
       view.sel = t;
@@ -244,34 +312,38 @@ const ChromeTabs = (() => {
       else if (e.key === 'Escape' && input.value) { e.preventDefault(); e.stopPropagation(); input.value = ''; input.oninput(); } // first Escape clears, the next closes
       else if (e.key === 'ArrowDown') { e.preventDefault(); rows.find(r => !r.hidden)?.focus(); }
     };
-    sh.querySelectorAll('.tab-acts [data-act]').forEach(b => { b.onclick = () => { if (view.sel && !(st && st.paused)) ask(b.dataset.act, device, view.sel); }; });
+    sh.querySelectorAll('.tab-acts [data-act=copy], .tab-acts [data-act=use]').forEach(b => { b.onclick = () => { if (view.sel && !(st && st.paused)) ask(b.dataset.act, device, view.sel); }; });
     syncSheet();
   }
   // The actions follow the choice and Pause all, whenever either changes.
   function syncSheet() {
     if (!sheetEl || !sheetEl.isConnected || !view || view.kind !== 'picker') return;
-    const off = !view.sel || Boolean(st && st.paused);
-    sheetEl.querySelectorAll('.tab-acts [data-act]').forEach(b => { b.disabled = off || Boolean(b.dataset.busy); });
+    const paused = Boolean(st && st.paused), off = !view.sel || paused;
+    sheetEl.querySelectorAll('.tab-acts [data-act=copy], .tab-acts [data-act=use]').forEach(b => { b.disabled = off || Boolean(b.dataset.busy); });
+    sheetEl.querySelectorAll('[data-wide]').forEach(b => { b.disabled = paused || Boolean(b.dataset.busy); });
     const help = sheetEl.querySelector('#tab-help'), note = sheetEl.querySelector('#tab-paused');
-    if (st && st.paused && !note && help) help.insertAdjacentHTML('beforebegin', '<p class="sheet-help" id="tab-paused" role="status">Pocket for Chrome is paused, so no tab can be attached until you turn Pause all off in Chrome.</p>');
+    if (st && st.paused && !note && help) help.insertAdjacentHTML('beforebegin', '<p class="sheet-help" id="tab-paused" role="status">Pocket is paused. Resume it before a conversation can use Chrome.</p>');
     else if (!(st && st.paused) && note) note.remove();
   }
 
   /* the first time: the tab list needs Chrome's own permission, asked for on that computer */
   function showFirst(dev) {
     view = { kind: 'first', device: dev };
-    fill(`<h2>Chrome tabs</h2>
+    fill(`<h2>Chrome</h2>
       <p class="sheet-name">Let Pocket list your open tabs?</p>
       <p class="sheet-help">Pocket for Chrome on <b>${esc(dev.name)}</b> needs Chrome’s “Read your browsing history” permission to show your tabs’ titles and addresses here. Pocket reads the list only while this window is open and keeps none of it.</p>
       <p class="sheet-help">Chrome asks on that computer, not here. You can turn it off again in Pocket for Chrome’s Options.</p>
-      <button class="primary" type="button" id="tab-ask-list">Ask on ${esc(dev.name)}</button>`);
+      <button class="primary" type="button" id="tab-ask-list">Ask on ${esc(dev.name)}</button>
+      ${wideHTML(dev)}
+      <div class="tab-acts">${logHTML}</div>`);
     const go = $s('#tab-ask-list'); go.onclick = () => ask('list', dev, null);
+    bindWide(dev);
   }
 
   /* ---------- asking, and Finish on <browser> ---------- */
   async function ask(kind, dev, tab) {
     const id = sid(); if (!id) return;
-    const buttons = [...sheetEl.querySelectorAll('button[data-act], #tab-ask-list')];
+    const buttons = [...sheetEl.querySelectorAll('button[data-act=copy], button[data-act=use], button[data-wide], #tab-ask-list')];
     buttons.forEach(b => { b.disabled = true; b.dataset.busy = '1'; });
     const restore = () => buttons.forEach(b => { delete b.dataset.busy; if (b.isConnected) b.disabled = false; });
     try {
@@ -295,7 +367,7 @@ const ChromeTabs = (() => {
   function waitLine(r, name) {
     const site = String(r.site || '').trim();
     if (r.state === 'fallback') {
-      const then = r.kind === 'copy' ? 'Attach a copy' : r.kind === 'list' ? 'Allow' : 'Let it use this tab';
+      const then = WIDE[r.kind] ? WIDE[r.kind].then : r.kind === 'copy' ? 'Attach a copy' : r.kind === 'list' ? 'Allow' : 'Let it use this tab';
       return `Click the Pocket button in Chrome on ${esc(name)}, then ${bold(then)}.`;
     }
     return `Chrome is asking on ${esc(name)}. ${r.kind === 'list' || !site ? 'Allow it there.' : `Allow ${bold(site)} there.`}`;
@@ -304,7 +376,7 @@ const ChromeTabs = (() => {
     const r = st && st.request; if (!pending(r)) return;
     const name = r.deviceName || (tracked && tracked.deviceName) || 'your browser';
     view = { kind: 'wait', id: r.id, state: r.state };
-    fill(`<h2>Chrome tab</h2>
+    fill(`<h2>${r.kind === 'chrome' ? 'All of Chrome' : r.kind === 'agent' ? 'An agent browser' : 'Chrome'}</h2>
       <p class="sheet-name">Finish on ${esc(name)}</p>
       <p class="sheet-help" id="tab-wait-line" role="status">${waitLine(r, name)}</p>
       <div class="tab-acts"><button class="chip" type="button" id="tab-cancel">Cancel</button></div>`);
@@ -333,7 +405,7 @@ const ChromeTabs = (() => {
     if (!(r && r.id === tracked.id) && Date.now() - (tracked.at || 0) < 4000) return;
     const t = tracked; tracked = null;
     // Pocket may drop a finished ask from the answer: an attach that is there then says a use was allowed.
-    const state = r && r.id === t.id ? r.state : t.kind === 'use' && st.attach ? 'done' : r ? 'cancelled' : 'gone';
+    const state = r && r.id === t.id ? r.state : (t.kind === 'use' || WIDE[t.kind]) && st.attach ? 'done' : r ? 'cancelled' : 'gone';
     finish(state, t, r);
   }
   function finish(state, t, r) {
@@ -342,13 +414,13 @@ const ChromeTabs = (() => {
       if (t.kind === 'list') { if (open) showPicker(t.device); return; }
       closeSheet();
       if (t.kind === 'copy') { toast('Added the page from Chrome'); refreshSessions(); }  // the page's files arrive through the browser bridge's incoming flow
-      else toast('Chrome tab attached');
+      else toast(WIDE[t.kind] ? WIDE[t.kind].done : 'Chrome tab attached');
     } else if (state === 'declined') { closeSheet(); toast('Not allowed in Chrome'); }
     else if (state === 'failed') {
       const msg = (r && r.message) || 'Chrome could not do that.';
       if (open) {
         view = { kind: 'failed' };
-        fill(`<h2>Chrome tab</h2><p class="sheet-name">That did not work on ${esc(t.deviceName || 'your browser')}</p><p class="sheet-help" role="alert">${esc(msg)}</p><div class="tab-acts"><button class="chip" type="button" id="tab-close">Close</button></div>`);
+        fill(`<h2>Chrome</h2><p class="sheet-name">That did not work on ${esc(t.deviceName || 'your browser')}</p><p class="sheet-help" role="alert">${esc(msg)}</p><div class="tab-acts"><button class="chip" type="button" id="tab-close">Close</button></div>`);
         $s('#tab-close').onclick = closeSheet;
       } else toast(msg);
     } else closeSheet(); // cancelled elsewhere, or gone

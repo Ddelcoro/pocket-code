@@ -1,7 +1,9 @@
-// Options: pair this browser with a Pocket Code (address + the pbt_ token Pocket shows once), check it, disconnect.
+// Options: pair this browser with a Pocket Code (address + the pbt_ token Pocket shows once), check it, disconnect;
+// what is lent right now; what Chrome lets the extension do; the block list and the look-only list.
 // Connect asks Chrome for that one site first; nothing is stored until Pocket has answered with this token.
 import { cleanBase, getPocket, setPocket, clearPocket, call, TOKEN_RE } from './lib/pocket.js';
-import { NEVER_KEY, parseNever } from './lib/tabs.js';
+import { NEVER_KEY, LOOK_KEY, ATTACH_KEY, ALL, parseSites, carryLists, getAttaches } from './lib/tabs.js';
+import { el } from './lib/dom.js';
 
 const $ = sel => document.querySelector(sel);
 const say = (text, tone = '') => { const s = $('#pocket-state'); s.className = 'line-state' + (tone ? ' ' + tone : ''); s.textContent = text; };
@@ -61,28 +63,112 @@ $('#pocket-disconnect').addEventListener('click', async () => {
 chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && 'pocket' in changes) show(...last); });
 show();
 
-// ---- Tabs (0.3.0): the tab list permission, and the never-touch list ----
-// The checkbox is Chrome's optional `tabs` permission itself: ticking it asks Chrome, unticking gives it back.
-const tabsState = (text, tone = '') => { const s = $('#tabs-state'); s.className = 'line-state' + (tone ? ' ' + tone : ''); s.textContent = text; };
-async function showTabs() { $('#tabs-list').checked = await chrome.permissions.contains({ permissions: ['tabs'] }).catch(() => false); }
-$('#tabs-list').addEventListener('change', e => {
-  const want = e.target.checked;
-  // The request must be the first thing the click does.
-  const asked = want ? chrome.permissions.request({ permissions: ['tabs'] }) : chrome.permissions.remove({ permissions: ['tabs'] });
-  asked.then(async ok => { await showTabs(); tabsState(want ? (ok ? 'Pocket can list your tabs.' : 'Chrome did not allow it.') : 'Pocket can no longer list your tabs.', want && !ok ? 'err' : 'ok'); },
-    async err => { await showTabs(); tabsState(String(err?.message || err), 'err'); });
+// ---- What Chrome lets Pocket do: one row each, what it is now and the one button that changes it ----
+const mayState = (text, tone = '') => { const s = $('#may-state'); s.className = 'line-state' + (tone ? ' ' + tone : ''); s.textContent = text; };
+const now = (sel, text, on) => { const n = $(sel); n.textContent = text; n.className = 'now' + (on ? ' ok' : ''); };
+
+// The tab list (0.3.0) is Chrome's optional `tabs` permission itself: Allow asks Chrome, Turn off gives it back.
+async function showTabs() {
+  const on = await chrome.permissions.contains({ permissions: ['tabs'] }).catch(() => false);
+  now('#tabs-now', on ? 'Allowed' : 'Not allowed', on);
+  $('#tabs-allow').hidden = on; $('#tabs-off').hidden = !on;
+}
+// The request must be the first thing the click does.
+$('#tabs-allow').addEventListener('click', () => {
+  chrome.permissions.request({ permissions: ['tabs'] }).then(async ok => { await showTabs(); mayState(ok ? 'Pocket can list your tabs.' : 'Chrome did not allow it.', ok ? 'ok' : 'err'); },
+    async err => { await showTabs(); mayState(String(err?.message || err), 'err'); });
+});
+$('#tabs-off').addEventListener('click', () => {
+  chrome.permissions.remove({ permissions: ['tabs'] }).then(async () => { await showTabs(); mayState('Pocket can no longer list your tabs.', 'ok'); },
+    async err => { await showTabs(); mayState(String(err?.message || err), 'err'); });
 });
 chrome.permissions.onAdded.addListener(showTabs);
 chrome.permissions.onRemoved.addListener(showTabs);
 showTabs();
 
-const neverState = (text, tone = '') => { const s = $('#never-state'); s.className = 'line-state' + (tone ? ' ' + tone : ''); s.textContent = text; };
-chrome.storage.local.get(NEVER_KEY).then(v => { $('#never').value = v[NEVER_KEY] || ''; });
-$('#never-save').addEventListener('click', async () => {
-  const text = $('#never').value;
-  const { hosts, bad } = parseNever(text);
-  if (bad.length) return neverState(`Not a site: ${bad.slice(0, 3).join(', ')}. Write one site per line, like secure.chase.com.`, 'err');
-  await chrome.storage.local.set({ [NEVER_KEY]: text.trim() });
-  neverState(hosts.length ? `Saved. Pocket won't use ${hosts.length === 1 ? 'that site' : `those ${hosts.length} sites`}.` : 'Saved. The list is empty.', 'ok');
+// ---- The block list and the look-only list (0.4.0: a line is a site or a page) ----
+function listBox(key, box, state, save, saved) {
+  const say = (text, tone = '') => { const s = $(state); s.className = 'line-state' + (tone ? ' ' + tone : ''); s.textContent = text; };
+  carryLists().then(() => chrome.storage.local.get(key)).then(v => { $(box).value = v[key] || ''; });
+  $(save).addEventListener('click', async () => {
+    const text = $(box).value;
+    const { rules, bad } = parseSites(text);
+    if (bad.length) return say(`Not a site or a page: ${bad.slice(0, 3).join(', ')}. Write one per line, like chase.com or example.com/billing.`, 'err');
+    await chrome.storage.local.set({ [key]: text.trim() });
+    say(rules.length ? `Saved. ${saved(rules.length)}` : 'Saved. The list is empty.', 'ok');
+  });
+  $(box).addEventListener('input', () => say(''));
+}
+listBox(NEVER_KEY, '#never', '#never-state', '#never-save', n => `Pocket won't use ${n === 1 ? 'that one' : `those ${n}`}.`);
+listBox(LOOK_KEY, '#look', '#look-state', '#look-save', n => `Pocket can read ${n === 1 ? 'that one' : `those ${n}`}, and can't click or type there.`);
+
+// ---- All of Chrome and the agent browser (0.4.0) ----
+// Both need Chrome's all-sites permission, which stays once given: Chrome can't take it back without taking this
+// Pocket's own site with it. So "Turn off" takes everything back and asks for this Pocket's site again in the same
+// click; whatever was lent ends. If Chrome won't ask (the click was used up), Reconnect asks on its own click.
+const holdsAll = () => chrome.permissions.contains({ origins: [ALL] }).catch(() => false);
+async function showWide() {
+  const all = await holdsAll();
+  now('#wide-now', all ? 'Allowed' : 'Not allowed', all);
+  $('#wide-allow').hidden = all;
+  $('#wide-off').hidden = !all;
+  const pocket = await getPocket();
+  $('#wide-reconnect').hidden = !pocket || await chrome.permissions.contains({ origins: [cleanBase(pocket.base).pattern] }).catch(() => false);
+  const inc = await Promise.resolve(chrome.extension?.isAllowedIncognitoAccess?.()).then(Boolean, () => false);
+  now('#incognito-now', inc ? 'On' : 'Off', inc);
+  const cmd = (await chrome.commands?.getAll?.().catch(() => []) || []).find(c => c.name === 'take-back');
+  now('#shortcut-now', cmd?.shortcut || 'Not set', Boolean(cmd?.shortcut));
+}
+$('#wide-allow').addEventListener('click', () => {
+  chrome.permissions.request({ origins: [ALL] }).then(async ok => { await showWide(); mayState(ok ? 'Allowed. Nothing is lent until you lend it from the Pocket button.' : 'Chrome did not allow it.', ok ? 'ok' : 'err'); },
+    async err => { await showWide(); mayState(String(err?.message || err), 'err'); });
 });
-$('#never').addEventListener('input', () => neverState(''));
+const askPocketSite = async () => {
+  const pocket = await getPocket();
+  return pocket ? chrome.permissions.request({ origins: [cleanBase(pocket.base).pattern] }) : true;
+};
+$('#wide-off').addEventListener('click', async () => {
+  try {
+    await chrome.permissions.remove({ origins: [ALL] });
+    const ok = await askPocketSite();
+    mayState(ok ? 'Turned off. Anything that was lent has ended.' : 'Turned off, and this browser is no longer connected to Pocket. Choose Reconnect.', ok ? 'ok' : 'err');
+  } catch (err) {
+    mayState('Turned off. Choose Reconnect so this browser can reach your Pocket again.', 'err');
+  }
+  showWide();
+});
+$('#wide-reconnect').addEventListener('click', () => {
+  askPocketSite().then(async ok => { await showWide(); mayState(ok ? 'Connected again.' : 'Chrome did not allow it.', ok ? 'ok' : 'err'); },
+    async err => { await showWide(); mayState(String(err?.message || err), 'err'); });
+});
+$('#incognito-open').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id }));
+$('#shortcut-open').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
+chrome.permissions.onAdded.addListener(showWide);
+chrome.permissions.onRemoved.addListener(showWide);
+window.addEventListener('focus', showWide); // back from Chrome's own settings page: Allow in Incognito or the shortcut may have changed
+showWide();
+
+// ---- Lent right now: everything this Chrome has lent, with the way to end each ----
+const whenOf = ms => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+async function showLent() {
+  const all = Object.values(await getAttaches()).sort((a, b) => a.since - b.since);
+  $('#lent-none').hidden = all.length > 0;
+  $('#lent-list').hidden = !all.length;
+  $('#lent-acts').hidden = all.length < 2;
+  $('#lent-list').replaceChildren(...all.map(a => {
+    const what = a.mode === 'chrome' ? 'All of Chrome' : a.mode === 'agent' ? 'An agent browser' : `A tab on ${a.site || 'a site'}`;
+    return el('li', {},
+      el('span', { class: 'what' }, el('span', { class: 't' }, what), el('span', { class: 'd' }, `${a.conversation || 'A conversation'} · since ${whenOf(a.since)}`)),
+      el('span', { class: 'ctl' }, el('button', { class: 'chip', type: 'button', 'aria-label': `${a.mode === 'agent' ? 'Close' : 'Take back'}: ${what}`,
+        onclick: async e => { e.currentTarget.disabled = true; await chrome.runtime.sendMessage({ type: 'takeBack', attachId: a.id }).catch(() => {}); showLent(); } }, a.mode === 'agent' ? 'Close it' : 'Take it back')));
+  }));
+}
+$('#lent-all').addEventListener('click', async e => {
+  const btn = e.currentTarget;   // null once the handler has awaited
+  btn.disabled = true;
+  await chrome.runtime.sendMessage({ type: 'takeAll' }).catch(() => {});
+  btn.disabled = false;
+  showLent();
+});
+chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && ATTACH_KEY in changes) showLent(); });
+showLent();
